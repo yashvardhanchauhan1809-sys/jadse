@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 const E = process.env;
-const MODEL = E.GEMINI_MODEL || "gemini-2.5-flash";
+const MODEL = E.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const DB = E.KV_REST_API_URL || E.UPSTASH_REDIS_REST_URL;
 const TOKEN = E.KV_REST_API_TOKEN || E.UPSTASH_REDIS_REST_TOKEN;
 const CATS = ["Garbage", "Water leakage", "Water supply", "Road", "Traffic", "Streetlight", "Drainage", "Other"];
