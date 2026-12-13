@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JadSe: fix civic complaints at the root</title>
+<link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;600;800&display=swap" rel="stylesheet">
+<link href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{color-scheme:light;--bg:#eef1f7;--card:#fff;--ink:#14213a;--blue:#153e75;--on:#fff;--gold:#f0a202;--red:#b42318}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0e1522;--card:#1a2436;--ink:#e7ecf6;--blue:#8fb8ff;--on:#0e1522;--red:#ff9b8f}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Mukta,system-ui,sans-serif}
+header,main{max-width:760px;margin:auto;padding:14px}
+h1{margin:0;font-size:2.2rem;font-weight:800;color:var(--blue);border-bottom:6px solid var(--gold)}
+h2,h3{margin:16px 0 6px;line-height:1.25}
+input,select,textarea,button{font:inherit;color:var(--ink);background:var(--card);border:2px solid var(--blue);border-radius:8px;padding:9px 12px;max-width:100%}
+textarea,.wide{width:100%;margin-top:8px}button{cursor:pointer;font-weight:600}button:disabled{opacity:.5}
+.go,[aria-pressed=true]{background:var(--blue);color:var(--on)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.card{background:var(--card);border-radius:10px;padding:14px;margin-top:12px;border-left:8px solid var(--blue)}
+.hot{border-color:var(--red)}
+img{max-width:160px;border-radius:8px;display:block}
+#map{height:280px;border-radius:10px;margin-top:12px;z-index:0}
+#msg{position:sticky;bottom:0;background:var(--gold);color:#14213a;padding:8px 14px;font-weight:600}
+#msg:empty,[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>JadSe जड़ से</h1>
+<div class="row"><button id="tc" aria-pressed="true">Citizen / नागरिक</button><button id="to" aria-pressed="false">Officer desk</button></div></header>
+<main id="citizen">
+  <h2>समस्या बताइए / Report a problem</h2>
+  <div class="row"><select id="lang" aria-label="Language"><option value="hi">हिन्दी</option><option value="en">English</option></select><button id="mic">🎤 Speak / बोलें</button></div>
+  <textarea id="text" rows="3" placeholder="जैसे: पानी की पाइप टूटी है" aria-label="Problem"></textarea>
+  <input id="locality" class="wide" placeholder="Locality or ward / मोहल्ला या वार्ड" aria-label="Locality">
+  <div class="row"><input type="file" id="photo" accept="image/*" aria-label="Photo"><button id="gps">📍 Add location</button></div>
+  <button id="report" class="go wide">Send complaint / भेजें</button>
+  <div id="done"></div>
+  <h2>Check status / स्थिति देखें</h2>
+  <div class="row"><input id="ticket" placeholder="Ticket number" aria-label="Ticket number"><button id="track">Check</button></div>
+  <div id="status"></div>
+  <p>Prototype, not an official government service. For official grievances in Madhya Pradesh, call CM Helpline 181.</p>
+</main>
+<main id="officer" hidden>
+  <div class="row"><input id="code" type="password" placeholder="Officer code" aria-label="Officer code"><button id="load" class="go">Open desk</button><button id="seed">Add sample data</button></div>
+  <h3 id="stats"></h3>
+  <div id="map" hidden></div>
+  <div id="desk"></div>
+</main>
+<div id="msg" role="status"></div>
+<script>
+const $ = id => document.getElementById(id);
+const h = (tag, text = "", ...kids) => { const e = document.createElement(tag); e.textContent = text; e.append(...kids); return e; };
+const btn = (label, fn) => { const b = h("button", label); b.onclick = () => run(b, fn); return b; };
+let photo = "", pos = {}, map, layer;
+
+async function api(action, data = {}) {
+  const r = await fetch("/api/app", { method: "POST", headers: { "Content-Type": "application/json", "x-officer": $("code").value }, body: JSON.stringify({ action, ...data }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "Request failed. Try again.");
+  return d;
+}
+async function run(b, fn) {
+  b.disabled = true; $("msg").textContent = "Please wait…";
+  try { await fn(); $("msg").textContent = ""; }
+  catch (e) { $("msg").textContent = e.message; }
+  b.disabled = false;
+}
+const on = (id, fn) => $(id).onclick = () => run($(id), fn);
+
+for (const [id, off] of [["tc", false], ["to", true]]) $(id).onclick = () => {
+  $("officer").hidden = !off; $("citizen").hidden = off;
+  $("to").setAttribute("aria-pressed", off); $("tc").setAttribute("aria-pressed", !off);
+};
+
+$("mic").onclick = () => {
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!R) return $("msg").textContent = "Voice typing is not supported here. Please type, or use Chrome.";
+  const r = new R();
+  r.lang = $("lang").value + "-IN";
+  r.onresult = e => $("text").value += " " + e.results[0][0].transcript;
+  r.onerror = () => $("msg").textContent = "Could not hear you. Try again.";
+  r.start();
+};
+$("gps").onclick = () => navigator.geolocation.getCurrentPosition(
+  p => { pos = { lat: p.coords.latitude, lng: p.coords.longitude }; $("gps").textContent = "📍 Location added"; },
+  () => $("msg").textContent = "Location is off. You can still send with your locality.");
+$("photo").onchange = async e => {
+  photo = "";
+  if (!e.target.files[0]) return;
+  try {
+    const i = await createImageBitmap(e.target.files[0]), s = Math.min(1, 480 / Math.max(i.width, i.height));
+    const c = document.createElement("canvas");
+    c.width = i.width * s; c.height = i.height * s;
+    c.getContext("2d").drawImage(i, 0, 0, c.width, c.height);
+    photo = c.toDataURL("image/jpeg", .7).split(",")[1];
+  } catch { $("msg").textContent = "Could not open that photo. Use JPG or PNG."; }
+};
+
+on("report", async () => {
+  const d = await api("report", { text: $("text").value, locality: $("locality").value, lang: $("lang").value, photo, ...pos });
+  const card = h("div", "", h("h3", "Ticket " + d.id), h("p", d.reply), h("p", d.category + " → " + d.department), h("p", "Save this number to check status."));
+  card.className = "card";
+  $("done").replaceChildren(card);
+  $("ticket").value = d.id;
+  $("text").value = ""; $("photo").value = ""; photo = "";
+});
+
+function showStatus(d) {
+  const card = h("div", "", h("h3", d.status), h("p", d.summary), h("p", d.note ? "Officer: " + d.note : ""));
+  card.className = "card";
+  if (d.status === "Resolved") card.append(h("p", "Is it really fixed? क्या समस्या ठीक हुई?"),
+    btn("✅ Yes / हाँ", async () => showStatus(await api("feedback", { id: d.id, fixed: true }))), " ",
+    btn("❌ No / नहीं", async () => showStatus(await api("feedback", { id: d.id, fixed: false }))));
+  $("status").replaceChildren(card);
+}
+on("track", async () => showStatus(await api("track", { id: $("ticket").value })));
+
+const km = (a, b) => a.lat && b.lat ? 111 * Math.hypot(a.lat - b.lat, (a.lng - b.lng) * Math.cos(a.lat * Math.PI / 180)) : 99;
+const norm = s => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "");
+
+async function load() {
+  const { complaints, plans } = await api("list");
+  const groups = [];
+  for (const c of complaints.sort((a, b) => a.createdAt - b.createdAt)) {
+    const g = groups.find(g => g[0].category === c.category && (norm(g[0].locality) === norm(c.locality) || km(g[0], c) < .3));
+    g ? g.push(c) : groups.push([c]);
+  }
+  const score = g => g.length + 2 * g.reduce((n, c) => n + c.reopens, 0) + (g.some(c => c.urgency === "high" && c.status !== "Verified") ? 3 : 0);
+  groups.sort((a, b) => score(b) - score(a));
+  const isHot = g => g.length >= 3 || g.some(c => c.reopens);
+  $("stats").textContent = `${complaints.length} complaints, ${groups.filter(isHot).length} recurring hotspots, ${complaints.filter(c => c.reopens).length} reopened by citizens`;
+
+  $("desk").replaceChildren(...groups.map(g => {
+    const key = g[0].category + "|" + g[0].id, plan = plans.find(p => p.key === key);
+    const box = h("div", "", h("h3", `${g[0].category} at ${g[0].locality}: ${g.length} complaint(s)`));
+    box.className = isHot(g) ? "card hot" : "card";
+    const out = h("div");
+    const showPlan = p => {
+      const since = g.filter(c => c.createdAt > p.createdAt).length;
+      out.replaceChildren(h("p", `AI hypothesis, ${p.confidence} confidence. Owner: ${p.owner}`));
+      for (const [k, title] of [["rootCauses", "Likely root causes"], ["evidence", "Evidence"], ["inspect", "Check on site"], ["prevention", "Prevent it"]])
+        out.append(h("h3", title), h("ul", "", ...p[k].map(x => h("li", x))));
+      out.append(h("p", "Success check: " + p.successCheck), h("strong", `New complaints since this plan: ${since}`));
+    };
+    if (plan) showPlan(plan);
+    if (isHot(g)) box.append(btn(plan ? "Refresh root cause" : "Find root cause", async () => showPlan(await api("analyze", { ids: g.map(c => c.id), key }))), out);
+    const items = h("details", "", h("summary", "Tickets"));
+    for (const c of g) {
+      const note = h("input"); note.placeholder = "Action taken"; note.value = c.note; note.setAttribute("aria-label", "Action taken");
+      const set = status => async () => { await api("update", { id: c.id, status, note: note.value }); await load(); };
+      const item = h("div", "", h("p", `${c.id}: ${c.summary} (${c.status}, ${c.urgency} urgency)`));
+      if (c.photo) { const img = h("img"); img.src = "data:image/jpeg;base64," + c.photo; img.alt = c.summary; item.append(img); }
+      item.append(note, " ", btn("Start", set("In progress")), " ", btn("Resolve", set("Resolved")));
+      items.append(item);
+    }
+    box.append(items);
+    return box;
+  }));
+
+  $("map").hidden = false;
+  if (window.L) {
+    map ||= L.map("map").setView([23.2599, 77.4126], 12);
+    if (!layer) { L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(map); layer = L.layerGroup().addTo(map); }
+    layer.clearLayers(); map.invalidateSize();
+    const pts = [];
+    for (const g of groups) if (g[0].lat) {
+      pts.push([g[0].lat, g[0].lng]);
+      L.circleMarker(pts.at(-1), { radius: 6 + 2 * g.length, color: isHot(g) ? "#b42318" : "#153e75" }).bindPopup(h("b", `${g[0].category}: ${g.length}`)).addTo(layer);
+    }
+    if (pts.length) map.fitBounds(pts, { maxZoom: 14 });
+  }
+}
+on("load", load);
+on("seed", async () => { await api("seed"); await load(); });
+</script>
+</body>
+</html>
